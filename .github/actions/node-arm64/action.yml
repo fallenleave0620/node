@@ -8,9 +8,9 @@ runs:
       working-directory: source
       run: |
         set -euo pipefail
-        ndk="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+        ndk="$ANDROID_SDK_ROOT/ndk/30.0.16248370"
         if [[ ! -d $ndk ]]; then
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358"
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370"
         fi
         bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
         export CC_host=clang CXX_host=clang++ AR_host=ar
@@ -27,7 +27,7 @@ runs:
     - name: Compile Node.js and V8
       shell: bash
       working-directory: source
-      run: ninja -C out/Release -j 4 node
+      run: ninja -C out/Release -j 4 -k 5 node
     - name: Validate and package the Android executable
       shell: bash
       run: |
