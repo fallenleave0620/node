@@ -1,0 +1,47 @@
+name: Node.js Android arm64
+description: Build a standalone Node.js executable from the pinned source checkout
+runs:
+  using: composite
+  steps:
+    - name: Configure Android arm64 and native host tools
+      shell: bash
+      working-directory: source
+      run: |
+        set -euo pipefail
+        ndk="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+        if [[ ! -d $ndk ]]; then
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358"
+        fi
+        bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        export CC_host=clang CXX_host=clang++ AR_host=ar
+        export CC="$bin/aarch64-linux-android29-clang" CXX="$bin/aarch64-linux-android29-clang++"
+        export AR="$bin/llvm-ar" NM="$bin/llvm-nm" RANLIB="$bin/llvm-ranlib"
+        export GYP_DEFINES="target_arch=arm64 v8_target_arch=arm64 android_target_arch=arm64 host_os=linux OS=android android_ndk_path=$ndk"
+        export LDFLAGS="-static-libstdc++ -Wl,-z,max-page-size=16384"
+        export LDFLAGS_host="-fuse-ld=lld"
+        export CARGO_BUILD_TARGET=aarch64-linux-android
+        rustup target add "$CARGO_BUILD_TARGET"
+        ./configure --dest-os=android --dest-cpu=arm64 --cross-compiling --ninja \
+          --openssl-no-asm --without-node-snapshot --without-node-code-cache
+        echo "NDK_BIN=$bin" >> "$GITHUB_ENV"
+    - name: Compile Node.js and V8
+      shell: bash
+      working-directory: source
+      run: ninja -C out/Release -j 4 node
+    - name: Validate and package the Android executable
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir dist
+        "$NDK_BIN/llvm-strip" -o dist/node-arm64 source/out/Release/node
+        cd dist
+        file node-arm64
+        readelf -h node-arm64 | grep -E "Machine:.*AArch64"
+        readelf -lW node-arm64 | grep -F "Requesting program interpreter: /system/bin/linker64"
+        libs=$(readelf -d node-arm64 | grep NEEDED)
+        echo "$libs"
+        if grep -Ev '\[lib(c|m|dl|log|android|z)\.so\]' <<< "$libs"; then
+          echo "Unexpected shared library dependency" >&2
+          exit 1
+        fi
+        sha256sum node-arm64 > node-arm64.sha256

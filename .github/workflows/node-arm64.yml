@@ -1,0 +1,88 @@
+name: Node.js Android arm64
+on:
+  schedule:
+    - cron: '41 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/node-arm64.yml
+      - .github/actions/node-arm64/action.yml
+permissions:
+  contents: read
+concurrency:
+  group: node-arm64
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'fallenleave0620/node' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.latest.outputs.tag }}
+      sha: ${{ steps.latest.outputs.sha }}
+    steps:
+      - id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          upstream=nodejs/node
+          # GitHub can mark alpha builds as latest and publish older LTS lines later.
+          tag=$(gh api "repos/$upstream/releases?per_page=100" --jq '.[] | select(.prerelease == false and .draft == false) | .tag_name' |
+            grep -Ex 'v[0-9]+[.][0-9]+[.][0-9]+' | sort -V | tail -1)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          release="android-arm64-$tag"
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')
+          if grep -Fxq "$release" <<< "$published"; then
+            echo "Already published $release"
+            exit 0
+          fi
+          sha=$(gh api "repos/$upstream/commits/refs/tags/$tag" --jq .sha)
+          [[ $sha =~ ^[a-f0-9]{40}$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+  build:
+    needs: check
+    if: needs.check.outputs.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: nodejs/node
+          ref: ${{ needs.check.outputs.sha }}
+          path: source
+          persist-credentials: false
+      - uses: ./.github/actions/node-arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-arm64
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: android-arm64
+          path: dist
+      - working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          set -euo pipefail
+          sha256sum node-arm64 | cmp - node-arm64.sha256
+          gh release create "android-arm64-$TAG" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Node.js $TAG · Android arm64" \
+            --notes "Android API 29+ standalone executable. Source: https://github.com/nodejs/node/tree/$SHA" \
+            node-arm64 node-arm64.sha256
