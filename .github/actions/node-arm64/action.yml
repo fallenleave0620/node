@@ -16,9 +16,25 @@ runs:
         export CC_host=clang CXX_host=clang++ AR_host=ar
         export CC="$bin/aarch64-linux-android29-clang" CXX="$bin/aarch64-linux-android29-clang++"
         export AR="$bin/llvm-ar" NM="$bin/llvm-nm" RANLIB="$bin/llvm-ranlib"
+        # GYP uses OS=android even for the Linux x64 snapshot generator.
+        # Include the Linux simulator handlers only for host tools.
+        python3 - <<'PY'
+        from pathlib import Path
+        path = Path("tools/v8_gypfiles/v8.gyp")
+        text = path.read_text()
+        for systems in ("linux mac openharmony", "linux mac win openharmony"):
+            old = f'(OS in "{systems}")'
+            new = f'({old} or (_toolset=="host" and host_os=="linux" and host_arch=="x64"))'
+            text = text.replace(old, new)
+        path.write_text(text)
+        PY
+        # Supply the NDK implementation to target executables, not host tools.
+        cpu="$ndk/sources/android/cpufeatures"
+        "$CC" -fPIC -O2 -c "$cpu/cpu-features.c" -o "$RUNNER_TEMP/cpu-features.o"
+        "$AR" rcs "$RUNNER_TEMP/libcpufeatures.a" "$RUNNER_TEMP/cpu-features.o"
         export GYP_DEFINES="target_arch=arm64 v8_target_arch=arm64 android_target_arch=arm64 host_os=linux OS=android android_ndk_path=$ndk"
-        export LDFLAGS="-static-libstdc++ -Wl,-z,max-page-size=16384"
-        export LDFLAGS_host="-fuse-ld=lld"
+        export LDFLAGS="-L$RUNNER_TEMP -Wl,--whole-archive -lcpufeatures -Wl,--no-whole-archive -static-libstdc++ -Wl,-z,max-page-size=16384"
+        export LDFLAGS_host="-fuse-ld=lld -Wl,--no-as-needed -latomic"
         export CARGO_BUILD_TARGET=aarch64-linux-android
         rustup target add "$CARGO_BUILD_TARGET"
         ./configure --dest-os=android --dest-cpu=arm64 --cross-compiling --ninja \
@@ -27,7 +43,9 @@ runs:
     - name: Compile Node.js and V8
       shell: bash
       working-directory: source
-      run: ninja -C out/Release -j 4 -k 5 node
+      run: |
+        ninja -C out/Release -j 4 openssl-cli mksnapshot
+        ninja -C out/Release -j 4 node
     - name: Validate and package the Android executable
       shell: bash
       run: |
